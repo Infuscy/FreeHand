@@ -119,7 +119,7 @@ def enable_windows_console() -> None:
     if not IS_WINDOWS:
         return
     import sys
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
                 stream.reconfigure(encoding="utf-8", errors="replace")
@@ -317,6 +317,10 @@ def create_process_job() -> int | None:
     return int(job)
 
 
+_assigned_jobs_lock = threading.Lock()
+_assigned_jobs: set[int] = set()
+
+
 def assign_process_job(job: int | None, proc: subprocess.Popen[Any]) -> bool:
     if not IS_WINDOWS or not job:
         return False
@@ -324,17 +328,29 @@ def assign_process_job(job: int | None, proc: subprocess.Popen[Any]) -> bool:
     if not handle:
         return False
     try:
-        return bool(_kernel32.AssignProcessToJobObject(job, handle))
+        ok = bool(_kernel32.AssignProcessToJobObject(job, handle))
+        if ok:
+            with _assigned_jobs_lock:
+                _assigned_jobs.add(int(job))
+        return ok
     finally:
         _kernel32.CloseHandle(handle)
 
 
 def close_process_job(job: int | None) -> None:
     if IS_WINDOWS and job:
+        with _assigned_jobs_lock:
+            _assigned_jobs.discard(int(job))
         _kernel32.CloseHandle(job)
 
 
-def kill_process_tree(proc: subprocess.Popen[Any] | None, job: int | None = None, *, graceful: bool = False) -> None:
+def kill_process_tree(
+    proc: subprocess.Popen[Any] | None,
+    job: int | None = None,
+    *,
+    graceful: bool = False,
+    pid: int | None = None,
+) -> None:
     """Terminate *proc* and every descendant process (process group on POSIX, Job Object / taskkill on Windows)."""
     if not IS_WINDOWS:
         if proc is None:
@@ -349,26 +365,32 @@ def kill_process_tree(proc: subprocess.Popen[Any] | None, job: int | None = None
                 pass
         return
     if job:
-        try:
-            if _kernel32.TerminateJobObject(job, 1):
-                return
-        except OSError:
-            pass
-    if proc is None:
+        with _assigned_jobs_lock:
+            assigned = int(job) in _assigned_jobs
+        # Only trust TerminateJobObject when a process actually joined this job; an empty job succeeds as a no-op.
+        if assigned:
+            try:
+                if _kernel32.TerminateJobObject(job, 1):
+                    return
+            except OSError:
+                pass
+    target_pid = proc.pid if proc is not None else pid
+    if not target_pid:
         return
     # Fallback when the process could not join a Job Object (or has no job handle): terminate its whole tree.
     try:
         subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            ["taskkill", "/F", "/T", "/PID", str(target_pid)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
         pass
-    try:
-        proc.kill()
-    except OSError:
-        pass
+    if proc is not None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
 
 # ---- shells & executables ----------------------------------------------------------------------------------------- #
@@ -405,20 +427,26 @@ _PS_PREFIX = (
 _PS_SUFFIX = "\n$_fh_ok = $?\nif (-not $_fh_ok) { exit $(if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }) }\n"
 
 
+_WIN_CMDLINE_UTF16_LIMIT = 30000  # Margin below Win32 CreateProcessW's 32,767 UTF-16 code-unit limit.
+
+
 def prepare_shell_command(cmd: str) -> tuple[list[str], Path | None]:
     """Return (argv, optional_temp_script) for executing *cmd* in the platform's shell."""
     shell = find_shell()
     if not IS_WINDOWS:
         return [shell, "-lc", cmd], None
     script = _PS_PREFIX + cmd + _PS_SUFFIX
-    # Windows CreateProcess caps the command line at 32,767 chars; fall back to a temporary script for long commands.
-    if len(script) > 20000:
+    argv = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+    # Measure the escaped command line in UTF-16 code units (quotes expand and astral chars take two units).
+    cmdline_utf16_units = len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2
+    if cmdline_utf16_units > _WIN_CMDLINE_UTF16_LIMIT:
         fd, name = tempfile.mkstemp(prefix="freehand-cmd-", suffix=".ps1")
         with os.fdopen(fd, "wb") as f:
-            f.write(script.encode("utf-8"))
-        argv = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", name]
-        return argv, Path(name)
-    return [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], None
+            # Windows PowerShell 5.1 needs a UTF-8 BOM to decode .ps1 files as UTF-8 instead of legacy ANSI.
+            f.write(script.encode("utf-8-sig"))
+        file_argv = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", name]
+        return file_argv, Path(name)
+    return argv, None
 
 
 def quote_shell_arg(value: str) -> str:

@@ -104,6 +104,8 @@ if os.name == "nt":
     _k32.GetExitCodeProcess.restype = wintypes.BOOL
     _k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     _k32.TerminateProcess.restype = wintypes.BOOL
+    _k32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    _k32.CancelIoEx.restype = wintypes.BOOL
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
     _k32.CloseHandle.restype = wintypes.BOOL
 
@@ -253,8 +255,7 @@ class ConPtyProcess:
         return 0 if rc is None else rc
 
     def kill(self) -> None:
-        if self._job:
-            osutil.kill_process_tree(None, self._job)
+        osutil.kill_process_tree(None, self._job, pid=self.pid)
         if self._hproc and self.poll() is None:
             _k32.TerminateProcess(self._hproc, 1)
 
@@ -270,6 +271,17 @@ class ConPtyProcess:
             job, self._job = self._job, None
         if in_write:
             _k32.CloseHandle(in_write)
+        drain: threading.Thread | None = None
+        if hpc and out_read:
+            # Pre-24H2 ConPTY can block inside ClosePseudoConsole until pending output on out_read is drained.
+            def _drain(handle: wintypes.HANDLE) -> None:
+                buf = ctypes.create_string_buffer(4096)
+                got = wintypes.DWORD(0)
+                while _k32.ReadFile(handle, buf, 4096, ctypes.byref(got), None) and got.value:
+                    pass
+
+            drain = threading.Thread(target=_drain, args=(out_read,), daemon=True)
+            drain.start()
         if hpc:
             # ClosePseudoConsole notifies the attached console process to exit and unblocks ReadFile on out_read.
             _k32.ClosePseudoConsole(hpc)
@@ -277,14 +289,18 @@ class ConPtyProcess:
             if self.returncode is None:
                 res = _k32.WaitForSingleObject(hproc, 2000)
                 if res != _WAIT_OBJECT_0:
-                    if job:
-                        osutil.kill_process_tree(None, job)
+                    osutil.kill_process_tree(None, job, pid=self.pid)
                     _k32.TerminateProcess(hproc, 1)
                     _k32.WaitForSingleObject(hproc, 2000)
                 code = wintypes.DWORD(0)
                 if _k32.GetExitCodeProcess(hproc, ctypes.byref(code)) and code.value != _STILL_ACTIVE:
                     self.returncode = int(code.value)
             _k32.CloseHandle(hproc)
+        if drain is not None:
+            drain.join(timeout=2.0)
+            if drain.is_alive() and out_read:
+                _k32.CancelIoEx(out_read, None)
+                drain.join(timeout=1.0)
         if out_read:
             _k32.CloseHandle(out_read)
         if job:

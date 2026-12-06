@@ -112,6 +112,112 @@ def test_refused_here_matches_windows_winerror_10061():
     assert not rt.refused_here(exc, "https://api.anthropic.com")
 
 
+def test_enable_windows_console_reconfigures_stdin_stdout_and_stderr(monkeypatch):
+    calls: list[tuple[str, str, str]] = []
+
+    class FakeStream:
+        def __init__(self, name: str):
+            self.name = name
+
+        def reconfigure(self, *, encoding: str, errors: str) -> None:
+            calls.append((self.name, encoding, errors))
+
+    monkeypatch.setattr(osutil, "IS_WINDOWS", True)
+    monkeypatch.setattr(sys, "stdin", FakeStream("stdin"))
+    monkeypatch.setattr(sys, "stdout", FakeStream("stdout"))
+    monkeypatch.setattr(sys, "stderr", FakeStream("stderr"))
+    if not hasattr(osutil, "_kernel32"):
+        monkeypatch.setattr(osutil, "_kernel32", mock.Mock(GetStdHandle=mock.Mock(return_value=0)), raising=False)
+        monkeypatch.setattr(osutil, "_STD_OUTPUT_HANDLE", 0xFFFFFFF5, raising=False)
+        monkeypatch.setattr(osutil, "_STD_ERROR_HANDLE", 0xFFFFFFF4, raising=False)
+    else:
+        monkeypatch.setattr(osutil._kernel32, "GetStdHandle", mock.Mock(return_value=0))
+    osutil.enable_windows_console()
+    assert calls == [
+        ("stdin", "utf-8", "replace"),
+        ("stdout", "utf-8", "replace"),
+        ("stderr", "utf-8", "replace"),
+    ]
+
+
+def test_prepare_shell_command_measures_escaped_utf16_length_and_writes_utf8_bom(monkeypatch):
+    monkeypatch.setattr(osutil, "IS_WINDOWS", True)
+    monkeypatch.setattr(osutil, "find_shell", lambda: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+    # 17,000 double quotes are < 20,000 raw chars, but list2cmdline escapes each quote so argv exceeds 32,767 UTF-16.
+    cmd = 'Write-Output "héllo 世界" # ' + ('"' * 17000)
+    argv, script_path = osutil.prepare_shell_command(cmd)
+    try:
+        assert script_path is not None and script_path.is_file()
+        assert "-File" in argv and str(script_path) in argv
+        raw = script_path.read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf")
+        assert "héllo 世界" in raw.decode("utf-8-sig")
+    finally:
+        if script_path is not None:
+            script_path.unlink(missing_ok=True)
+
+
+def test_kill_process_tree_falls_back_to_taskkill_when_job_not_assigned(monkeypatch):
+    monkeypatch.setattr(osutil, "IS_WINDOWS", True)
+    monkeypatch.setattr(osutil, "_assigned_jobs", set())
+    fake_k32 = mock.Mock()
+    monkeypatch.setattr(osutil, "_kernel32", fake_k32, raising=False)
+    fake_run = mock.Mock()
+    monkeypatch.setattr(osutil.subprocess, "run", fake_run)
+    monkeypatch.setattr(osutil.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    proc = mock.Mock(pid=4321)
+
+    osutil.kill_process_tree(proc, job=9999)
+    fake_k32.TerminateJobObject.assert_not_called()
+    assert fake_run.call_args.args[0] == ["taskkill", "/F", "/T", "/PID", "4321"]
+    proc.kill.assert_called_once()
+
+
+@pytest.mark.skipif(not osutil.IS_WINDOWS, reason="Native Windows Win32 clipboard test")
+def test_windows_win32_copy_sets_unicode_clipboard_with_owner_window():
+    import ctypes
+    from ctypes import wintypes
+
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    u32.OpenClipboard.argtypes = [wintypes.HWND]
+    u32.OpenClipboard.restype = wintypes.BOOL
+    u32.GetClipboardData.argtypes = [wintypes.UINT]
+    u32.GetClipboardData.restype = wintypes.HANDLE
+    u32.CloseClipboard.argtypes = []
+    u32.CloseClipboard.restype = wintypes.BOOL
+    k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalLock.restype = wintypes.LPVOID
+    k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalUnlock.restype = wintypes.BOOL
+
+    def read_clipboard() -> str | None:
+        if not u32.OpenClipboard(None):
+            return None
+        try:
+            handle = u32.GetClipboardData(13)  # CF_UNICODETEXT
+            if not handle:
+                return None
+            ptr = k32.GlobalLock(handle)
+            if not ptr:
+                return None
+            try:
+                return ctypes.wstring_at(ptr)
+            finally:
+                k32.GlobalUnlock(handle)
+        finally:
+            u32.CloseClipboard()
+
+    previous = read_clipboard()
+    marker = "freehand-win32-clip-héllo-世界"
+    try:
+        assert tui._win32_copy(marker) is True
+        assert read_clipboard() == marker
+    finally:
+        if previous is not None:
+            tui._win32_copy(previous)
+
+
 @pytest.mark.skipif(not osutil.IS_WINDOWS, reason="Native Windows PowerShell & Job Object tests")
 def test_windows_powershell_utf8_exit_codes_crlf_and_long_script(tmp_path, isolated_home):
     srv = FakeResponses([
@@ -170,7 +276,8 @@ def test_windows_timeout_kills_descendant_process_tree(tmp_path, isolated_home):
 def test_windows_conpty_integrated_terminal_io_resize_interrupt_and_close(tmp_path):
     term = terminals.Terminal(tmp_path, "owner-1")
     try:
-        term.write("Write-Output WIN_CONPTY_HELLO\r")
+        # Build markers dynamically so echoed input alone cannot satisfy the assertions.
+        term.write("Write-Output ('WIN_CONPTY_' + 'HELLO')\r")
         end = time.time() + 12
         while time.time() < end and "WIN_CONPTY_HELLO" not in term.read()["output"]:
             time.sleep(0.05)
@@ -180,7 +287,7 @@ def test_windows_conpty_integrated_terminal_io_resize_interrupt_and_close(tmp_pa
         time.sleep(0.4)
         term.write("\x03")
         time.sleep(0.2)
-        term.write("Write-Output WIN_CONPTY_AFTER_CTRLC\r")
+        term.write("Write-Output ('WIN_CONPTY_' + 'AFTER_CTRLC')\r")
         end = time.time() + 12
         while time.time() < end and "WIN_CONPTY_AFTER_CTRLC" not in term.read()["output"]:
             time.sleep(0.05)
@@ -188,6 +295,22 @@ def test_windows_conpty_integrated_terminal_io_resize_interrupt_and_close(tmp_pa
     finally:
         term.close()
     assert term.read()["exit"] is not None
+
+
+@pytest.mark.skipif(not osutil.IS_WINDOWS, reason="Native Windows ConPTY close drain test")
+def test_windows_conpty_close_drains_unread_output_without_hanging(tmp_path):
+    from freehand import winpty
+
+    proc = winpty.ConPtyProcess(
+        [osutil.find_shell(), "-NoLogo", "-NoProfile", "-Command", "1..200 | ForEach-Object { 'line-' + $_ }"],
+        tmp_path,
+        os.environ,
+    )
+    time.sleep(0.4)
+    start = time.monotonic()
+    # Close without ever calling proc.read(); close() must drain out_read so ClosePseudoConsole cannot deadlock.
+    proc.close()
+    assert time.monotonic() - start < 5.0
 
 
 @pytest.mark.skipif(not osutil.IS_WINDOWS, reason="Native Windows doctor and drive root test")
@@ -202,7 +325,7 @@ def test_windows_doctor_and_drive_root_snapshot_guard(tmp_path, isolated_home, c
     (isolated_home / "auth.json").write_text("{}", encoding="utf-8")
     assert cli.main(["doctor"]) == 0
     out = capsys.readouterr().out
-    assert "Windows user ACL" in out and "clipboard=windows" in out
+    assert "Windows ACL not verified" in out and "clipboard=windows" in out
 
 
 def test_web_path_helpers_handle_windows_and_posix_paths():
@@ -212,22 +335,30 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const appSrc = fs.readFileSync({str(root / 'src/freehand/web/app.js')!r}, 'utf8');
 const mdSrc = fs.readFileSync({str(root / 'src/freehand/web/md.js')!r}, 'utf8');
-const helpers = appSrc.slice(appSrc.indexOf('const pathSep ='), appSrc.indexOf('const plural ='));
-const baseNameLine = appSrc.match(/const baseName = [^;]+;/)[0];
+const helpers = appSrc.slice(appSrc.indexOf('const isWinPath ='), appSrc.indexOf('const plural ='));
+const baseNameBlock = appSrc.slice(appSrc.indexOf('const baseName ='), appSrc.indexOf('// "none" is thinking off'));
 const langOfBlock = mdSrc.slice(mdSrc.indexOf('const EXT_LANG ='), mdSrc.indexOf('function diffHtml'));
 const ctx = {{ view: {{ overview: {{ home: 'C:\\\\Users\\\\Alice' }} }} }};
-const exportsLine = 'globalThis.exports = {{ pathSep, joinPath, normPath, pathInside, short, baseName, langOf }};';
-vm.runInNewContext(helpers + '\\n' + baseNameLine + '\\n' + langOfBlock + '\\n' + exportsLine, ctx);
+const exportsLine = 'globalThis.exports = {{'
+  + ' isWinPath, pathSep, joinPath, normPath, pathInside, short, baseName, langOf }};';
+vm.runInNewContext(helpers + '\\n' + baseNameBlock + '\\n' + langOfBlock + '\\n' + exportsLine, ctx);
 const e = ctx.exports;
 const assert = require('node:assert/strict');
 assert.equal(e.baseName('C:\\\\Users\\\\Alice\\\\repo'), 'repo');
 assert.equal(e.baseName('/Users/alice/repo'), 'repo');
+assert.equal(e.baseName('/repo/back\\\\slash.py'), 'back\\\\slash.py');
+assert.equal(e.normPath('/repo/back\\\\slash.py'), '/repo/back\\\\slash.py');
+assert.equal(e.joinPath('/repo', 'back\\\\slash.py'), '/repo/back\\\\slash.py');
+assert.equal(e.pathSep('/repo/back\\\\slash.py'), '/');
+assert.equal(e.pathSep('\\\\\\\\server\\\\share'), '\\\\');
 assert.equal(e.short('c:\\\\users\\\\alice\\\\repo'), '~\\\\repo');
 assert.equal(e.short('C:\\\\Users\\\\AliceTwo\\\\repo'), 'C:\\\\Users\\\\AliceTwo\\\\repo');
 assert.equal(e.joinPath('C:\\\\repo', 'src/a.py'), 'C:\\\\repo\\\\src\\\\a.py');
+assert.equal(e.joinPath('C:\\\\'), 'C:\\\\');
 assert.equal(e.joinPath('/repo', 'src/a.py'), '/repo/src/a.py');
 assert.equal(e.pathInside('c:\\\\users\\\\alice\\\\skills\\\\foo\\\\SKILL.md', 'C:\\\\Users\\\\Alice\\\\skills'), true);
 assert.equal(e.pathInside('C:\\\\Users\\\\Alice\\\\skills2\\\\foo', 'C:\\\\Users\\\\Alice\\\\skills'), false);
+assert.equal(e.pathInside('/repo/back\\\\slash.py', '/repo'), true);
 assert.equal(e.langOf('C:\\\\repo\\\\src\\\\main.py'), 'py');
 console.log('WEB_PATH_HELPERS_OK');
 """

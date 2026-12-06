@@ -37,7 +37,14 @@ def main():
     dock.save(ROOT / OUTPUTS[1])
 
     # Tests can detect stale raster assets without adding image libraries to the application's dependencies.
-    hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (SOURCE, *OUTPUTS)}
+    # Normalize SVG line endings so Windows CRLF checkouts produce the same digest as POSIX LF checkouts.
+    def _digest(name: str) -> str:
+        raw = (ROOT / name).read_bytes()
+        if name.endswith(".svg"):
+            raw = raw.replace(b"\r\n", b"\n")
+        return hashlib.sha256(raw).hexdigest()
+
+    hashes = {name: _digest(name) for name in (SOURCE, *OUTPUTS)}
     manifest = {"sha256": hashes, "size": 1024, "mac_tile": 824}
     (ROOT / "desktop/build/icons.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print("Rendered", ", ".join(OUTPUTS))

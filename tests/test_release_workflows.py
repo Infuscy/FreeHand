@@ -209,3 +209,8 @@ def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_format
     assert "--publish always" not in source
     assert "release-updates.js publish" in job(source, "publish")
     assert "npx electron-builder --publish never $extra" in packaging
+    # macOS signing credentials must never be injected into Windows/Linux packaging runners.
+    package_header = packaging.split("    steps:\n", 1)[0]
+    for secret_var in ("CSC_LINK:", "CSC_KEY_PASSWORD:", "APPLE_API_KEY_ID:", "APPLE_API_ISSUER:"):
+        assert secret_var not in package_header
+    assert "startsWith(matrix.os, 'macos-') && !inputs.allow_unsigned && secrets.MAC_CSC_LINK" in packaging

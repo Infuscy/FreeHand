@@ -526,6 +526,14 @@ def _win32_copy(text: str) -> bool:
     from ctypes import wintypes
     u32 = ctypes.WinDLL("user32", use_last_error=True)
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    u32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    ]
+    u32.CreateWindowExW.restype = wintypes.HWND
+    u32.DestroyWindow.argtypes = [wintypes.HWND]
+    u32.DestroyWindow.restype = wintypes.BOOL
     u32.OpenClipboard.argtypes = [wintypes.HWND]
     u32.OpenClipboard.restype = wintypes.BOOL
     u32.EmptyClipboard.argtypes = []
@@ -543,28 +551,35 @@ def _win32_copy(text: str) -> bool:
     k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
     k32.GlobalFree.restype = wintypes.HGLOBAL
     raw = text.encode("utf-16-le") + b"\x00\x00"
-    if not u32.OpenClipboard(None):
+    # SetClipboardData requires a non-NULL owner HWND after EmptyClipboard; a message-only window works headlessly.
+    hwnd = u32.CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None)
+    if not hwnd:
         return False
-    hmem = None
     try:
-        u32.EmptyClipboard()
-        hmem = k32.GlobalAlloc(0x0002, len(raw))  # GMEM_MOVEABLE
-        if not hmem:
-            return False
-        ptr = k32.GlobalLock(hmem)
-        if not ptr:
-            k32.GlobalFree(hmem)
+        if not u32.OpenClipboard(hwnd):
             return False
         try:
-            ctypes.memmove(ptr, raw, len(raw))
+            if not u32.EmptyClipboard():
+                return False
+            hmem = k32.GlobalAlloc(0x0002, len(raw))  # GMEM_MOVEABLE
+            if not hmem:
+                return False
+            ptr = k32.GlobalLock(hmem)
+            if not ptr:
+                k32.GlobalFree(hmem)
+                return False
+            try:
+                ctypes.memmove(ptr, raw, len(raw))
+            finally:
+                k32.GlobalUnlock(hmem)
+            if not u32.SetClipboardData(13, hmem):  # CF_UNICODETEXT
+                k32.GlobalFree(hmem)
+                return False
+            return True
         finally:
-            k32.GlobalUnlock(hmem)
-        if not u32.SetClipboardData(13, hmem):  # CF_UNICODETEXT
-            k32.GlobalFree(hmem)
-            return False
-        return True
+            u32.CloseClipboard()
     finally:
-        u32.CloseClipboard()
+        u32.DestroyWindow(hwnd)
 
 
 def copy_to_clipboard(text: str, output: Any) -> None:

@@ -33,10 +33,6 @@ jobs:
         os: [macos-15, macos-15-intel, ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
-      CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-      CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       RELEASE_CHANNEL: ${{ inputs.channel }}
       MAC_SIGNED: ${{ !inputs.allow_unsigned }}
     steps:
@@ -75,6 +71,11 @@ jobs:
           'Set matching CLI and desktop release versions before publishing'"
       - name: Require macOS signing credentials
         if: runner.os == 'macOS' && !inputs.allow_unsigned
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           test -n "$CSC_LINK" && test -n "$CSC_KEY_PASSWORD" || { echo 'Missing signing certificate'; exit 1; }
           test -n "$APPLE_API_KEY_ID" && test -n "$APPLE_API_ISSUER" || {
@@ -92,10 +93,15 @@ jobs:
       - name: Build self-contained CLI and installers
         shell: bash
         working-directory: desktop
+        env:
+          CSC_LINK: ${{ startsWith(matrix.os, 'macos-') && !inputs.allow_unsigned && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && !inputs.allow_unsigned && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_API_KEY_ID: ${{ startsWith(matrix.os, 'macos-') && !inputs.allow_unsigned && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ startsWith(matrix.os, 'macos-') && !inputs.allow_unsigned && secrets.APPLE_API_ISSUER || '' }}
         run: |
           npm run bundle:cli
           extra=""
-          if [ '${{ inputs.allow_unsigned }}' = 'true' ]; then
+          if [ '${{ runner.os }}' != 'macOS' ] || [ '${{ inputs.allow_unsigned }}' = 'true' ]; then
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER
             if [ '${{ runner.os }}' = 'macOS' ]; then
               extra="--config.mac.identity=- --config.mac.notarize=false --config.mac.hardenedRuntime=false"

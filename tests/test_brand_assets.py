@@ -56,7 +56,8 @@ def test_desktop_rasters_are_current_and_have_the_expected_canvas():
     assert manifest["size"] == 1024 and manifest["mac_tile"] == 824
     for name, digest in manifest["sha256"].items():
         data = (ROOT / name).read_bytes()
-        assert hashlib.sha256(data).hexdigest() == digest, f"Regenerate desktop icons: {name} has changed"
+        hashed = data.replace(b"\r\n", b"\n") if name.endswith(".svg") else data
+        assert hashlib.sha256(hashed).hexdigest() == digest, f"Regenerate desktop icons: {name} has changed"
         if name in pngs:
             assert data[:8] == b"\x89PNG\r\n\x1a\n"
             assert data[12:16] == b"IHDR"

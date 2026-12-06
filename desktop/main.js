@@ -101,10 +101,15 @@ const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) re
 function startServer(bin) {
   return new Promise((resolve, reject) => {
     let out = "", err = "";
-    const run = spawn(bin, ["web", "--background"], {
-      cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
-      ...(process.platform === "win32" && /\.(cmd|bat)$/i.test(bin) ? { shell: true } : {}),
-    });
+    const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+    const run = isWinBatch
+      // cmd.exe /s strips the outer quote pair so paths containing spaces or shell metacharacters stay quoted.
+      ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `""${bin}" web --background"`], {
+          cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true, windowsVerbatimArguments: true,
+        })
+      : spawn(bin, ["web", "--background"], {
+          cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+        });
     const timer = setTimeout(() => { run.kill();
       reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
     run.on("error", (error) => { clearTimeout(timer); reject(error); });

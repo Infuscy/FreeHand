@@ -561,8 +561,10 @@
         }
         // the folder as the steps from the top one, each a way back up
         const steps = [];
-        const rootLen = data.root.replace(/[\\/]+$/, "").length;
-        const inside = pathInside(folder, data.root) ? folder.slice(rootLen).split(/[\\/]/).filter(Boolean) : [];
+        const winRoot = isWinPath(data.root);
+        const rootLen = data.root.replace(winRoot ? /[\\/]+$/ : /\/+$/, "").length;
+        const inside = pathInside(folder, data.root)
+          ? folder.slice(rootLen).split(winRoot ? /[\\/]/ : "/").filter(Boolean) : [];
         const top = root === "session" ? tr("Conversation data", "会话数据") : baseName(data.root) || data.root;
         [top, ...inside].forEach((name, i) => {
           const target = joinPath(data.root, ...inside.slice(0, i));

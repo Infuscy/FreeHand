@@ -1006,7 +1006,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         fp = home / fname
         if fp.exists():
             if osutil.IS_WINDOWS:
-                row(True, fname, "Windows user ACL")
+                row(None, fname, "Windows ACL not verified (ensure only your user account has access)")
             else:
                 mode = stat.S_IMODE(fp.stat().st_mode)
                 safe = (mode & 0o077) == 0
