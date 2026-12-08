@@ -109,6 +109,35 @@ if IS_WINDOWS:
     _kernel32.GetConsoleMode.restype = wintypes.BOOL
     _kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     _kernel32.SetConsoleMode.restype = wintypes.BOOL
+
+    _TH32CS_SNAPPROCESS = 0x00000002
+    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]
+
+    _kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    _kernel32.Process32FirstW.restype = wintypes.BOOL
+    _kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    _kernel32.Process32NextW.restype = wintypes.BOOL
+    _kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    _kernel32.GetProcessTimes.restype = wintypes.BOOL
+    _kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.TerminateProcess.restype = wintypes.BOOL
     _STD_OUTPUT_HANDLE = 0xFFFFFFF5
     _STD_ERROR_HANDLE = 0xFFFFFFF4
     _ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
@@ -344,6 +373,54 @@ def close_process_job(job: int | None) -> None:
         _kernel32.CloseHandle(job)
 
 
+def _started(pid: int) -> int | None:
+    """When a Windows process started, in FILETIME ticks; None when it is gone or may not be asked."""
+    handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not _kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            return None
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def _end_descendants(pid: int) -> None:
+    """Terminate every process that Windows process *pid* started, and theirs, whether or not they share its job."""
+    snapshot = _kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == _INVALID_HANDLE_VALUE:
+        return
+    children: dict[int, list[int]] = {}
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = _kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
+            more = _kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        _kernel32.CloseHandle(snapshot)
+    started = {pid: _started(pid)}
+    found, todo = [], [pid]
+    while todo:
+        parent = todo.pop()
+        for child in children.get(parent, ()):
+            born = None if child in started else _started(child)
+            # Older than its parent: its own parent had the same id before, and is gone.
+            if born is None or started[parent] is None or born < started[parent]:
+                continue
+            started[child] = born
+            found.append(child)
+            todo.append(child)
+    for child in found:
+        handle = _kernel32.OpenProcess(_PROCESS_TERMINATE, False, child)
+        if handle:
+            _kernel32.TerminateProcess(handle, 1)
+            _kernel32.CloseHandle(handle)
+
+
 def kill_process_tree(
     proc: subprocess.Popen[Any] | None,
     job: int | None = None,
@@ -364,6 +441,12 @@ def kill_process_tree(
             except OSError:
                 pass
         return
+    target_pid = proc.pid if proc is not None else pid
+    # A Microsoft Store (MSIX) PowerShell starts what it runs outside the Job Object, though as its children: those
+    # are ended first, while the process still links them to it. The caller holds a handle to the process, so its id
+    # cannot have been given to another one.
+    if target_pid:
+        _end_descendants(target_pid)
     if job:
         with _assigned_jobs_lock:
             assigned = int(job) in _assigned_jobs
@@ -374,7 +457,6 @@ def kill_process_tree(
                     return
             except OSError:
                 pass
-    target_pid = proc.pid if proc is not None else pid
     if not target_pid:
         return
     # Fallback when the process could not join a Job Object (or has no job handle): terminate its whole tree.

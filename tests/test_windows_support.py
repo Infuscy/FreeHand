@@ -162,6 +162,7 @@ def test_kill_process_tree_falls_back_to_taskkill_when_job_not_assigned(monkeypa
     monkeypatch.setattr(osutil, "_assigned_jobs", set())
     fake_k32 = mock.Mock()
     monkeypatch.setattr(osutil, "_kernel32", fake_k32, raising=False)
+    monkeypatch.setattr(osutil, "_end_descendants", lambda pid: None)
     fake_run = mock.Mock()
     monkeypatch.setattr(osutil.subprocess, "run", fake_run)
     monkeypatch.setattr(osutil.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
@@ -171,6 +172,24 @@ def test_kill_process_tree_falls_back_to_taskkill_when_job_not_assigned(monkeypa
     fake_k32.TerminateJobObject.assert_not_called()
     assert fake_run.call_args.args[0] == ["taskkill", "/F", "/T", "/PID", "4321"]
     proc.kill.assert_called_once()
+
+
+def test_kill_process_tree_ends_the_tree_by_parent_before_its_job(monkeypatch):
+    # A Microsoft Store PowerShell starts what it runs outside the Job Object: ending the job alone left it running.
+    monkeypatch.setattr(osutil, "IS_WINDOWS", True)
+    monkeypatch.setattr(osutil, "_assigned_jobs", {9999})
+    order = []
+    fake_k32 = mock.Mock()
+    fake_k32.TerminateJobObject.side_effect = lambda job, code: order.append(("job", job)) or True
+    monkeypatch.setattr(osutil, "_kernel32", fake_k32, raising=False)
+    monkeypatch.setattr(osutil, "_end_descendants", lambda pid: order.append(("tree", pid)))
+    fake_run = mock.Mock()
+    monkeypatch.setattr(osutil.subprocess, "run", fake_run)
+    proc = mock.Mock(pid=4321)
+
+    osutil.kill_process_tree(proc, job=9999)
+    assert order == [("tree", 4321), ("job", 9999)]
+    fake_run.assert_not_called()                                         # the job ended the rest: no taskkill
 
 
 @pytest.mark.skipif(not osutil.IS_WINDOWS, reason="Native Windows Win32 clipboard test")
@@ -270,6 +289,52 @@ def test_windows_timeout_kills_descendant_process_tree(tmp_path, isolated_home):
         assert str(child_pid) not in check.stdout
     finally:
         srv.close()
+
+
+def _running(pid: int) -> bool:
+    check = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return str(pid) in check.stdout
+
+
+@pytest.mark.skipif(not osutil.IS_WINDOWS, reason="Native Windows Job Object tree kill test")
+def test_windows_kill_ends_children_started_outside_the_job(tmp_path):
+    # What a Microsoft Store PowerShell does with the commands it runs: they leave the Job Object, still its children.
+    pid_file = tmp_path / "child.pid"
+    code = ("import subprocess, sys, time\n"
+            "try:\n"
+            "    c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+            "                         creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)\n"
+            "    found = str(c.pid)\n"
+            "except OSError:\n"
+            "    found = 'refused'\n"
+            f"open({str(pid_file)!r}, 'w').write(found)\n"
+            "time.sleep(60)\n")
+    job = osutil.create_process_job()
+    # the base interpreter: a virtual environment's python.exe starts it as a child, perhaps before joining the job
+    proc = subprocess.Popen([sys._base_executable, "-c", code], **osutil.popen_group_kwargs())
+    child = None
+    try:
+        assert osutil.assign_process_job(job, proc)
+        deadline = time.time() + 30
+        while time.time() < deadline and not (pid_file.is_file() and pid_file.read_text(encoding="utf-8")):
+            time.sleep(0.1)
+        found = pid_file.read_text(encoding="utf-8")
+        if found == "refused":
+            pytest.skip("a job this test runs in does not let a process leave it")
+        child = int(found)
+        osutil.kill_process_tree(proc, job)
+        proc.wait(10)
+        deadline = time.time() + 10
+        while time.time() < deadline and _running(child):
+            time.sleep(0.1)
+        assert not _running(child), "a child outside the job outlived the command"
+    finally:
+        osutil.close_process_job(job)
+        if proc.poll() is None:
+            proc.kill()
+        if child and _running(child):
+            subprocess.run(["taskkill", "/F", "/PID", str(child)], capture_output=True)
 
 
 @pytest.mark.skipif(not osutil.IS_WINDOWS, reason="Native Windows ConPTY test")
