@@ -6,7 +6,6 @@ A separate process group per server lets cancellation stop HTTP requests as well
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import queue
@@ -218,6 +217,10 @@ class Slot:
 
 class Broker:
     def __init__(self, directory: Path, specs: dict[str, dict[str, Any]]):
+        # POSIX only, like the Unix socket below. Every session's shell imports this module for servers(), where
+        # Windows has no fcntl.
+        import fcntl
+
         self.directory = directory
         state = directory / ".state"
         state.mkdir(exist_ok=True)

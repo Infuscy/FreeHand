@@ -196,3 +196,15 @@ def test_the_model_reaches_a_server_with_a_command(stdio_server, tmp_path):
     assert [t["name"] for t in srv.requests[0]["tools"]] == ["bash"]          # no tool was added
     output = next(i["output"] for i in srv.requests[1]["input"] if i.get("type") == "function_call_output")
     assert output.startswith("from the model | roots: -32601 | token: secret-1\n[exit 0")
+
+
+def test_a_session_s_shell_reaches_servers_where_there_is_no_fcntl(stdio_server, tmp_path, monkeypatch, capsys):
+    # Windows has no fcntl: only an ACP client's broker needs it, never the commands a session's shell runs.
+    import freehand
+    monkeypatch.setitem(sys.modules, "fcntl", None)                          # `import fcntl` now fails
+    monkeypatch.delitem(sys.modules, "freehand.acp_mcp", raising=False)
+    monkeypatch.delattr(freehand, "acp_mcp", raising=False)
+    monkeypatch.setenv("FREEHAND_SESSION", str(tmp_path))
+    assert cli.main(["mcp", "list"]) == 0 and "files" in capsys.readouterr().out
+    assert cli.main(["mcp", "call", "files", "echo", '{"text": "hi"}']) == 0
+    assert capsys.readouterr().out.startswith("hi | ")
