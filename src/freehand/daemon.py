@@ -1,7 +1,7 @@
 """The browser interface's server kept running in the background, for the desktop app.
 
-Quitting the app (or closing its window) leaves the server, and every turn running in it, going; opening the app
-again finds the server through ~/.freehand/web.json and shows the same page. The server ends by itself once nothing
+The app finds the server through ~/.freehand/web.json, and stops it when it quits (asking the person first when a
+turn is running in it). A server the app could not stop, because it crashed or was ended, ends by itself once nothing
 has run in it and no page has been open for IDLE_S. A server of an older build is replaced when it is idle, and
 kept (and used) while it is working, so an update never cuts a running turn.
 """
@@ -109,7 +109,7 @@ def ensure(cwd: Path) -> dict[str, Any]:
     with os.fdopen(log_fd, "ab") as log:
         prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
         subprocess.Popen([*prefix, "web", "--daemon"], cwd=str(cwd), stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, **osutil.detached_popen_kwargs())   # outlives the app
+                         stdout=log, stderr=log, **osutil.detached_popen_kwargs())   # not ended with the CLI
     end = time.time() + START_TIMEOUT_S
     while time.time() < end:
         state = read_state()

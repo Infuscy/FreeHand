@@ -722,6 +722,28 @@ def test_a_session_is_listed_under_its_first_line_while_its_first_turn_runs(proj
         srv.close()
 
 
+def test_a_running_turn_holds_off_a_shutdown_unless_the_quitting_app_says_to_stop_it(project):
+    stopped = []
+    project.hub.on_shutdown = lambda: stopped.append(True)                     # as the background server sets it
+    gate = threading.Event()
+    srv = FakeResponses([lambda body: gate.wait(10) and [say("Done.")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid = project.request("/api/sessions", {})[1]["id"]
+        project.request(f"/api/sessions/{sid}/message", {"text": "work on it"})
+        wait_until(lambda: srv.requests, what="the first call")
+        status, refused = project.request("/api/shutdown", {})                 # a newer build waits for the turn
+        assert status == 409 and refused["error"] == "Something is running here." and not stopped
+        assert project.request("/api/shutdown", {"stop": "yes"})[0] == 409 and not stopped
+        assert project.request("/api/shutdown", {"stop": True}) == (200, {"ok": True})
+        assert stopped == [True]                                               # the turn ends with the server
+    finally:
+        gate.set()
+        wait_until(lambda: not project.request(f"/api/sessions/{sid}")[1]["state"]["busy"], what="the turn")
+        srv.close()
+
+
 def test_a_name_is_cleaned_of_what_models_wrap_it_in():
     assert session.clean_title('"Fixing the login bug."\nmore') == "Fixing the login bug"
     assert session.clean_title("**Title: 修复登录问题。**") == "修复登录问题"

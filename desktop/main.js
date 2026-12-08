@@ -1,10 +1,10 @@
 // Freehand's desktop app: a window around `freehand web`.
 //
 // The shell has no agent logic. It asks the bundled (or development) CLI for the browser interface's server running
-// in the background (`freehand web --background`, which starts one when there is none), and shows its page. The
-// server outlives the app: quitting it, or closing its window, leaves running turns running, and opening it again
-// shows them. The server ends by itself once idle. Sessions, settings and credentials are the terminal's, in
-// ~/.freehand, or in the data folder beside a portable app (portable.js).
+// in the background (`freehand web --background`, which starts one when there is none), and shows its page. Quitting
+// the app, or closing its window, stops that server, after asking when a task is still running in it (leave). One
+// the app could not stop, because it crashed or was ended, ends by itself once idle. Sessions, settings and
+// credentials are the terminal's, in ~/.freehand, or in the data folder beside a portable app (portable.js).
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeImage, nativeTheme, screen } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -244,7 +244,12 @@ function createWindow(url) {
     require("./development").install(win.webContents.session,
       path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
   }
-  win.on("close", () => { if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() }); });
+  win.on("close", (event) => {
+    if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() });
+    if (SMOKE || left || !address) return;
+    event.preventDefault();                           // closed again by app.quit() once the service is dealt with
+    void leave();
+  });
   win.on("focus", () => {
     notices.clear();
     unseenTurns = 0;
@@ -364,7 +369,7 @@ if (portableError) {                                  // rather than a window wh
   app.quit();
 } else {
   app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-  app.on("before-quit", () => { app.isQuitting = true; });   // the server and its running turns carry on
+  app.on("before-quit", () => { app.isQuitting = true; });   // then the window's close stops the server (leave)
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(async () => {
     if (app.dock && !app.isPackaged) app.dock.setIcon(DOCK_ICON);   // run from source, the Dock would show Electron's
@@ -381,14 +386,49 @@ function trusted(event) {
 function assertTrusted(event) {
   if (!trusted(event)) throw new Error("Untrusted window");
 }
-async function callService(route, body, url = address) {
+async function callService(route, body, url = address, timeout = 10000) {
   const base = new URL(url);
   const result = await fetch(base.origin + route, { method: body === undefined ? "GET" : "POST",
     headers: { Authorization: `Bearer ${base.searchParams.get("token")}`, "Content-Type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(10000) });
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeout) });
   const data = await result.json();
-  if (!result.ok) throw new Error(data.error || "The local service refused this operation.");
+  if (!result.ok) {
+    throw Object.assign(new Error(data.error || "The local service refused this operation."),
+      { status: result.status });
+  }
   return data;
+}
+
+// Closing the window quits the app, and the app stops its service on the way out, so nothing of it stays running. A
+// task still running there is stopped only when the person agrees: its conversation is kept, to continue later.
+const QUIT_WAIT_MS = 3000;                            // a page or service that does not answer never keeps the app open
+let leaving = null, left = false;
+// The status of the service's answer to being asked to end, or 0 when it could not be reached in time.
+const stopService = (stop) => callService("/api/shutdown", stop ? { stop: true } : {}, address, QUIT_WAIT_MS)
+  .then(() => 200, (error) => error.status || 0);
+function leave() {
+  if (leaving) return leaving;
+  leaving = (async () => {
+    let quit = true;
+    try {
+      try {                                           // what was typed last reaches the service before it ends
+        const saved = win.webContents.executeJavaScript("keepDraft(); saveDrafts(); window.freehandStorage?.flush()");
+        await Promise.race([saved, new Promise((resolve) => setTimeout(resolve, QUIT_WAIT_MS))]);
+      } catch { /* the recovery file keeps what did not, for the next start */ }
+      if (await stopService(false) === 409) {         // a task is running: a newer build would wait, the person decides
+        if (win.isMinimized()) win.restore();         // closed from the taskbar: the question would be hidden with it
+        const answer = await dialog.showMessageBox(win, { type: "warning", message: "Freehand is still working",
+          detail: "Quitting stops the running tasks. Their conversations are kept, and you can continue them when you "
+            + "open Freehand again.", buttons: ["Stop and Quit", "Cancel"], defaultId: 0, cancelId: 1 });
+        if (answer.response === 0) await stopService(true); else quit = false;
+      }
+    } catch { /* quit all the same: a service left running ends by itself once idle */ }
+    if (quit) {
+      left = true;
+      app.quit();
+    }
+  })().finally(() => { leaving = null; });
+  return leaving;
 }
 async function replayRecovery() {
   const changes = recovery.read(recoveryPath());

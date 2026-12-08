@@ -6,10 +6,11 @@ development checkout prefers its own `.venv` CLI, then an installed `freehand`. 
 is none) and shows its page. Sessions, settings and credentials are the ones the terminal uses (`~/.freehand`), so
 a session started in one can be continued in the other.
 
-The server outlives the app: quitting the app, or closing its window, leaves running turns running, and opening it
-again shows them where they are. It is found through `~/.freehand/web.json` (address and token, readable by your
-account only), ends by itself after ten minutes with nothing running and no window open, and is replaced by the
-next start when Freehand was updated, unless something is running in it.
+Quitting the app, or closing its window, stops the server. When a task is still running in it, the app asks first;
+stopping it keeps the conversation, to continue when the app opens again. The server is found through
+`~/.freehand/web.json` (address and token, readable by your account only). One the app could not stop, because it
+crashed or was ended, ends by itself after ten minutes with nothing running and no window open. The server is
+replaced by the next start when Freehand was updated, unless something is running in it.
 
 ```
 desktop app (Electron)  ──asks──▶  freehand web --background  ──▶  http://127.0.0.1:<port>/?token=…
@@ -89,8 +90,8 @@ sessions, settings and credentials go to `data/freehand` instead of `~/.freehand
 and the app's own data (window position, page storage) to `data/desktop` instead of the system's application-data
 folder. The folder can then be moved, or copied to another computer, with its conversations and sign-ins, so keep it
 as private as a home folder. Renaming `data` goes back to the usual folders. A `data` folder the app cannot write to,
-such as one under `C:\Program Files`, is reported at startup. After the window closes the background service stays
-up to ten minutes (see above): wait for it to end before moving the folder or removing the drive it is on.
+such as one under `C:\Program Files`, is reported at startup. Quitting the app stops its background service within
+seconds, after which the folder can be moved, or the drive it is on removed.
 
 A portable zip for Windows, from `desktop/`:
 

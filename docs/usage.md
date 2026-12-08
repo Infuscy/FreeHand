@@ -269,9 +269,10 @@ page keeps it in a cookie). Anyone who has that address while the server runs ca
 share it, and do not put the port behind a proxy.
 
 The desktop app in [`desktop/`](../desktop/README.md) is a window around this page, with the system's folder dialog,
-an application menu, and a mark in the Dock when a turn ends in the background. Its server keeps running when the
-app quits, so turns that are running carry on, and the app shows them when it opens again; the server ends by itself
-after ten minutes with nothing running and no window open.
+an application menu, and a mark in the Dock when a turn ends in the background. Quitting the app stops its server;
+when a turn is still running, the app asks first, and the conversation is kept, to continue when the app opens
+again. A server the app could not stop, because it crashed or was ended, ends by itself after ten minutes with
+nothing running and no window open.
 
 ## Headless runs
 

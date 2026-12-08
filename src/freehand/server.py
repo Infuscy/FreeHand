@@ -1083,10 +1083,10 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(exc, workbench.WorkbenchError):
                     raise
                 raise workbench.WorkbenchError(str(exc)) from None
-        if parts == ["api", "shutdown"]:             # a background server being replaced by a newer build
+        if parts == ["api", "shutdown"]:             # a newer build replacing this server, or its app quitting
             if hub.on_shutdown is None:
                 raise ApiError(404, "Not found.")
-            if hub.busy():
+            if hub.busy() and data.get("stop") is not True:  # the quitting app sends stop once the person has agreed
                 raise ApiError(409, "Something is running here.")
             hub.on_shutdown()
             return {"ok": True}
