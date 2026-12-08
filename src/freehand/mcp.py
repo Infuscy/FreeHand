@@ -71,7 +71,8 @@ class Stdio:
     """A server started as a process: one JSON message per line, in and out."""
 
     def __init__(self, spec: dict[str, Any]) -> None:
-        extra = {str(k): expand(v) for k, v in (spec.get("env") or {}).items()}
+        value = str if spec.get("_literal") else expand
+        extra = {str(k): value(v) for k, v in (spec.get("env") or {}).items()}
         env = osutil.prepare_shell_env({**os.environ, **extra})
         argv = [osutil.resolve_executable(str(spec["command"])), *map(str, spec.get("args") or [])]
         self.job = osutil.create_process_job()
@@ -155,7 +156,8 @@ class Http:
 
     def __init__(self, spec: dict[str, Any]) -> None:
         self.url = str(spec["url"])
-        self.headers = {str(k): expand(v) for k, v in (spec.get("headers") or {}).items()}
+        value = str if spec.get("_literal") else expand
+        self.headers = {str(k): value(v) for k, v in (spec.get("headers") or {}).items()}
         self.session: str | None = None
         self.version: str | None = None
         self.inbox: deque[dict[str, Any]] = deque()
@@ -424,6 +426,9 @@ class PersistentClient:
 
 def open_client(name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> Any:
     """Use PersistentClient when *spec* opts into persistent stdio mode on a POSIX host, else a fresh Client."""
+    if "_acp_socket" in spec:
+        from freehand.acp_mcp import Remote
+        return Remote(name, spec, timeout)
     if spec.get("persistent") and not spec.get("url") and hasattr(socket, "AF_UNIX"):
         return PersistentClient(name, spec, timeout=timeout)
     return Client(name, spec, timeout=timeout)
