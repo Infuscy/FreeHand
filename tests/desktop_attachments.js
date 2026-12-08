@@ -41,6 +41,7 @@ const context = vm.createContext({
     if (name === "node:path") return nativePath;
     if (name === "node:os") return require(name);
     if (name === "./package.json" || name === "./recovery") return {};
+    if (name === "./portable") return { portableData: () => null };
     if (name === "./notice") return { createNotices: () => ({ show() {}, clear() {}, resized() {}, clicked() {} }) };
     if (name === "node:child_process") return { spawn() { throw Error("Must not start a service"); } };
     throw Error(`Unexpected dependency: ${name}`);

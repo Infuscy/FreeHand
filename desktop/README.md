@@ -82,6 +82,26 @@ A reply that finishes while the app is in the background is announced by Freehan
 corner (`notice.js`, `notice.html`), not a system notification: macOS delivers none to a build without an Apple
 team signature. A click on the card opens its session.
 
+## Portable folder
+
+An unpacked app with a folder named `data` beside its executable (`Freehand.exe` on Windows) keeps everything in it:
+sessions, settings and credentials go to `data/freehand` instead of `~/.freehand`, even when `FREEHAND_HOME` is set,
+and the app's own data (window position, page storage) to `data/desktop` instead of the system's application-data
+folder. The folder can then be moved, or copied to another computer, with its conversations and sign-ins, so keep it
+as private as a home folder. Renaming `data` goes back to the usual folders. A `data` folder the app cannot write to,
+such as one under `C:\Program Files`, is reported at startup. After the window closes the background service stays
+up to ten minutes (see above): wait for it to end before moving the folder or removing the drive it is on.
+
+A portable zip for Windows, from `desktop/`:
+
+```powershell
+npm run app
+New-Item -ItemType Directory dist\win-unpacked\data
+Compress-Archive dist\win-unpacked dist\Freehand-win-x64.zip
+```
+
+Run the app from an unzipped copy: the next build replaces `dist\win-unpacked`, its `data` folder included.
+
 ## Build installers
 
 Build on the target OS/architecture so the bundled CLI matches Electron. Linux builds also need `rpmbuild` and xz:

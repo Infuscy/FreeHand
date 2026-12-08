@@ -29,6 +29,18 @@ def test_desktop_service_recovery(script):
     assert result.returncode == 0, result.stderr
 
 
+def test_desktop_portable_data_folder():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is not installed")
+    result = subprocess.run([node, str(Path(__file__).with_name("desktop_portable.js"))], capture_output=True,
+                            text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == "ok\n"
+    package = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
+    assert "portable.js" in package["build"]["files"]               # else a packaged app cannot start at all
+
+
 def test_packaging_includes_cli_and_signed_release_configuration():
     data = json.loads((ROOT / "desktop" / "package.json").read_text())
     assert data["build"]["extraResources"][0]["to"] == "freehand"

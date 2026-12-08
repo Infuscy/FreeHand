@@ -78,6 +78,7 @@ function harness(first) {
       if (name === "node:path") return path;
       if (name === "./package.json") return { freehandDevelopment: true };
       if (name === "./notice") return { createNotices: () => ({}) };
+      if (name === "./portable") return { portableData: () => null };
       if (name === "./recovery") return {
         read: () => h.recovery, ack: () => { h.recovery = {}; },
       };
@@ -238,6 +239,7 @@ async function check() {
         if (name === "./package.json") return { freehandDevelopment: true };
         if (name === "./notice") return { createNotices: () => ({}) };
         if (name === "./recovery") return { read: () => ({}), ack() {} };
+        if (name === "./portable") return { portableData: () => null };
         if (name === "node:child_process") return {
           spawn(cmd, args, options) {
             calls.push({ cmd, args: Array.from(args), options });

@@ -4,7 +4,7 @@
 // in the background (`freehand web --background`, which starts one when there is none), and shows its page. The
 // server outlives the app: quitting it, or closing its window, leaves running turns running, and opening it again
 // shows them. The server ends by itself once idle. Sessions, settings and credentials are the terminal's, in
-// ~/.freehand.
+// ~/.freehand, or in the data folder beside a portable app (portable.js).
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeImage, nativeTheme, screen } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -18,6 +18,7 @@ const DEVELOPMENT = !app.isPackaged || Boolean(require("./package.json").freehan
 const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, report, quit: for checking a build
 const recovery = require("./recovery");
 const { createNotices } = require("./notice");
+const { portableData } = require("./portable");
 const INSTALL = process.platform === "win32"
   ? "irm https://raw.githubusercontent.com/microsoft/FreeHand/main/install.ps1 | iex"
   : "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
@@ -338,10 +339,28 @@ ipcMain.on("attention", (event) => {                 // a turn ended while the p
   if (app.dock) app.dock.setBadge(String(unseenTurns)); else win.flashFrame(true);
 });
 
+// A portable app keeps the CLI's home and its own data in the data folder beside it, whatever FREEHAND_HOME says: the
+// service it starts, and that service's terminals and tools, inherit the variable.
+const portable = app.isPackaged ? portableData(process.execPath) : null;
+let portableError = null;
+if (portable) {
+  process.env.FREEHAND_HOME = portable.home;
+  try {
+    for (const folder of [portable.home, portable.userData]) fs.mkdirSync(folder, { recursive: true });
+  } catch (error) {
+    portableError = error;
+  }
+}
 // A check of a build is an app of its own: with the app's folder it would find the open app's lock and quit at once,
 // reporting nothing, as if it had passed (and bring the open app's window forward).
 if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freehand-smoke-")));
-if (!app.requestSingleInstanceLock()) {
+else if (portable) app.setPath("userData", portable.userData);
+if (portableError) {                                  // rather than a window whose service cannot start
+  dialog.showErrorBox("Freehand cannot write to its data folder", `${portable.data}\n\n${portableError.message}\n\n`
+    + "Move the Freehand folder somewhere you can write to, or rename its data folder to keep settings in your "
+    + "user profile instead.");
+  app.exit(1);
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
